@@ -6,6 +6,8 @@
 <meta name="color-scheme" content="light dark">
 <title>Kasir Mini - Meykhall Ayam Kress</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <style>
 :root{--primary:#ea580c;--bg:#f8fafc;--card:#ffffff;--soft:#f1f5f9;--soft2:#f8fafc;--text:#1e293b;--text-muted:#64748b;--border:#e2e8f0;--green:#16a34a;--green-dark:#15803d;--blue:#0284c7;--red:#dc2626;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f172a;--card:#1e293b;--soft:#0f172a;--soft2:#0f172a;--text:#f1f5f9;--text-muted:#94a3b8;--border:#334155;--green-dark:#4ade80}}
@@ -96,12 +98,29 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .badge-qris{background:#e0f2fe;color:#0369a1}
 .toast{position:fixed;top:calc(20px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%) translateY(-150px);background:#1e293b;color:#fff;padding:12px 20px;border-radius:99px;font-size:13px;font-weight:700;box-shadow:0 6px 16px rgba(0,0,0,.2);z-index:999;transition:transform .3s cubic-bezier(.175,.885,.32,1.275);white-space:nowrap}
 .toast.show{transform:translateX(-50%) translateY(0)}
+.pin-gate{position:fixed;inset:0;z-index:998;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:24px}
+.pin-box{width:100%;max-width:320px;text-align:center;display:flex;flex-direction:column;gap:12px}
+.pin-box p{font-size:13px;color:var(--text-muted)}
+.pin-error{min-height:16px;font-size:12px;font-weight:700;color:var(--red)}
+.hold-row{display:flex;gap:8px;margin-bottom:15px}
+.hold-row .cash-input{min-width:0}
 .empty{text-align:center;color:#94a3b8;font-size:13px;padding:12px 0}
 </style>
 </head>
 <body>
 
 <div id="toast" class="toast">✅ Berhasil!</div>
+
+<div id="pinGate" class="pin-gate">
+  <div class="pin-box">
+    <div style="font-size:40px">🍗</div>
+    <h2>Meykhall Ayam Kress</h2>
+    <p>Masukkan PIN untuk membuka kasir</p>
+    <input id="pinInput" type="password" inputmode="numeric" maxlength="8" class="cash-input" style="flex:none;text-align:center" placeholder="PIN" onkeydown="if(event.key==='Enter')checkPin()">
+    <div id="pinError" class="pin-error"></div>
+    <button class="submit-btn" style="width:100%;padding:14px;font-size:14px" onclick="checkPin()">Masuk</button>
+  </div>
+</div>
 
 <div class="header">
   <div class="header-top">
@@ -142,6 +161,9 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 
   <div class="section-header"><span class="section-title">3. Keranjang Belanjaan (Draft)</span></div>
   <div class="cart-preview-container" id="cartPreviewList"></div>
+  <div class="hold-row"><input id="holdName" class="cash-input" placeholder="Nama / no. pembeli (untuk menahan)"><button class="btn-wa" onclick="holdCart()">⏸️ Tahan</button></div>
+  <div class="section-header"><span class="section-title" id="heldTitle">Pesanan Ditahan (0)</span></div>
+  <div class="cart-preview-container" id="heldList"></div>
 
   <div class="section-header"><span class="section-title">4. Metode Pembayaran Checkout</span></div>
   <div class="card">
@@ -196,13 +218,32 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 
 <script>
 const PRICES = { sayap: 10000, paha: 13000, nasi: 4000 };
-const KEY = 'meykhall_db_v5';
+const PIN = '4821'; // ganti dengan PIN pilihanmu
+const PIN_KEY = 'meykhall_pin_ok';
 let state = { variant: 'Bawang Putih', sayap: 0, paha: 0, nasi: 0, pay: 'Tunai', filter: 'today' };
 let cart = [];
-let transactions = loadTx();
+let transactions = [];
+const PAKAI_DATABASE = false; // ubah jadi true setelah Firestore dibuat
+const LOCAL_KEY = 'meykhall_db_v5';
+let db, COL;
 
-function loadTx() { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { return []; } }
-function saveTx() { try { localStorage.setItem(KEY, JSON.stringify(transactions)); } catch (e) { showToast('⚠️ Data tidak bisa disimpan di browser ini'); } }
+const firebaseConfig = {
+  apiKey: "AIzaSyCKwD9l_aFlZP-9s-3eq-5d9kligT24uCk",
+  authDomain: "kasir-meykhall.firebaseapp.com",
+  projectId: "kasir-meykhall",
+  storageBucket: "kasir-meykhall.firebasestorage.app",
+  messagingSenderId: "904460549171",
+  appId: "1:904460549171:web:c2d3227ee259d329147746"
+};
+if (PAKAI_DATABASE) {
+  firebase.initializeApp(firebaseConfig);
+  db = firebase.firestore();
+  db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
+  COL = db.collection('transaksi');
+} else {
+  try { transactions = JSON.parse(localStorage.getItem(LOCAL_KEY) || '[]'); } catch (e) { transactions = []; }
+}
+function saveLocal() { try { localStorage.setItem(LOCAL_KEY, JSON.stringify(transactions)); } catch (e) { showToast('⚠️ Data tidak bisa disimpan di browser ini'); } }
 
 function formatRp(num) { return 'Rp ' + num.toLocaleString('id-ID'); }
 function getTodayISO() {
@@ -324,7 +365,7 @@ function checkoutOrder() {
   }
   const now = new Date();
   const dateISO = getTodayISO();
-  transactions.unshift({
+  const tx = {
     id: Date.now(), dateISO, tanggalStr: formatTanggalIndo(dateISO),
     jam: String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0'),
     varian: [...new Set(cart.map(i => i.varian))].join(' & '),
@@ -332,8 +373,9 @@ function checkoutOrder() {
     paha: cart.reduce((s, i) => s + i.paha, 0),
     nasi: cart.reduce((s, i) => s + i.nasi, 0),
     metode: state.pay, total: grandTotal
-  });
-  saveTx();
+  };
+  if (PAKAI_DATABASE) COL.doc(String(tx.id)).set(tx).catch(() => showToast('⚠️ Gagal menyimpan, cek koneksi'));
+  else { transactions.unshift(tx); saveLocal(); }
   cart = [];
   document.getElementById('cashInput').value = '';
   updateCartUI();
@@ -482,7 +524,7 @@ function copyWA() {
 }
 
 let clearArmed = false, clearTimer;
-function clearData() {
+async function clearData() {
   const b = document.getElementById('btnClear');
   if (!clearArmed) {
     clearArmed = true;
@@ -495,13 +537,88 @@ function clearData() {
   clearArmed = false;
   clearTimeout(clearTimer);
   b.textContent = '🗑️ Hapus Data';
-  transactions = [];
-  try { localStorage.removeItem(KEY); } catch (e) {}
-  updateReportUI();
-  showToast('🗑️ Semua data dibersihkan');
+  if (!PAKAI_DATABASE) { transactions = []; saveLocal(); updateReportUI(); showToast('🗑️ Semua data dibersihkan'); return; }
+  try {
+    const snap = await COL.get();
+    let batch = db.batch(), n = 0;
+    for (const d of snap.docs) { batch.delete(d.ref); if (++n % 400 === 0) { await batch.commit(); batch = db.batch(); } }
+    await batch.commit();
+    showToast('🗑️ Semua data dibersihkan');
+  } catch (e) { showToast('⚠️ Gagal menghapus, cek koneksi'); }
+}
+
+const HELD_KEY = 'meykhall_held_v1';
+let held = [];
+try { held = JSON.parse(localStorage.getItem(HELD_KEY) || '[]'); } catch (e) { held = []; }
+function saveHeld() { try { localStorage.setItem(HELD_KEY, JSON.stringify(held)); } catch (e) {} }
+function esc(t) { return String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+function holdCart() {
+  if (cart.length === 0) { showToast('⚠️ Keranjang masih kosong!'); return; }
+  const el = document.getElementById('holdName');
+  const nama = el.value.trim() || ('Pesanan ' + (held.length + 1));
+  held.push({ id: Date.now(), nama, items: cart });
+  saveHeld();
+  cart = [];
+  el.value = '';
+  document.getElementById('cashInput').value = '';
+  updateCartUI();
+  renderHeld();
+  showToast('⏸️ Pesanan ditahan: ' + nama);
+}
+
+function resumeHeld(id) {
+  const h = held.find(x => x.id === id);
+  if (!h) return;
+  if (cart.length > 0) { showToast('⚠️ Checkout atau tahan keranjang saat ini dulu'); return; }
+  cart = h.items;
+  held = held.filter(x => x.id !== id);
+  saveHeld();
+  updateCartUI();
+  renderHeld();
+  showToast('▶️ Pesanan dibuka: ' + h.nama);
+}
+
+function deleteHeld(id) {
+  held = held.filter(x => x.id !== id);
+  saveHeld();
+  renderHeld();
+  showToast('🗑️ Pesanan ditahan dihapus');
+}
+
+function renderHeld() {
+  document.getElementById('heldTitle').innerText = 'Pesanan Ditahan (' + held.length + ')';
+  const el = document.getElementById('heldList');
+  if (held.length === 0) { el.innerHTML = '<p class="empty">Tidak ada pesanan yang ditahan.</p>'; return; }
+  el.innerHTML = held.map(h => {
+    const total = h.items.reduce((s, i) => s + i.subtotal, 0);
+    return `<div class="cart-item-row"><div class="cart-item-info"><h4>${esc(h.nama)}</h4><p>${h.items.length} item • ${formatRp(total)}</p></div>
+      <div class="cart-item-right"><button class="btn-wa" style="padding:7px 12px" onclick="resumeHeld(${h.id})">▶️ Buka</button>
+      <button class="btn-del-item" onclick="deleteHeld(${h.id})">✕</button></div></div>`;
+  }).join('');
 }
 
 init();
+renderHeld();
+
+if (PAKAI_DATABASE) COL.orderBy('id', 'desc').onSnapshot(
+  snap => { transactions = snap.docs.map(d => d.data()); updateReportUI(); },
+  () => showToast('⚠️ Tidak bisa terhubung ke database')
+);
+
+const gate = document.getElementById('pinGate');
+function checkPin() {
+  const el = document.getElementById('pinInput');
+  if (el.value === PIN) {
+    try { localStorage.setItem(PIN_KEY, PIN); } catch (e) {}
+    gate.classList.add('hidden');
+  } else {
+    document.getElementById('pinError').innerText = 'PIN salah, coba lagi';
+    el.value = '';
+  }
+}
+if (!PIN) gate.classList.add('hidden');
+try { if (localStorage.getItem(PIN_KEY) === PIN) gate.classList.add('hidden'); } catch (e) {}
 </script>
 </body>
 </html>
